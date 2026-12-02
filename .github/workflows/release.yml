@@ -4,6 +4,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    branches: ["feat/video-download"]
   workflow_dispatch:
 
 concurrency:
