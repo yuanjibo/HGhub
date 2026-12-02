@@ -220,11 +220,33 @@ fn respond(
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
-/// 统一入口：`<LOCAL_ORIGIN>/img?u=` / `hls?u=` / `seg?u=`
-///
-/// `origin` 是本平台自定义协议的完整基址，见 [`LOCAL_ORIGIN`]；用于改写 m3u8 里的
-/// 分片与 key 地址。正常情况下调用方直接传 [`LOCAL_ORIGIN`]。
+/// 统一入口：`<LOCAL_ORIGIN>/img?u=` / `hls?u=` / `seg?u=` / `local?id=`
 pub async fn handle(path: &str, query: &str, origin: &str) -> Response<Vec<u8>> {
+    handle_with_local(path, query, origin, None, None).await
+}
+
+pub async fn handle_with_local(
+    path: &str,
+    query: &str,
+    origin: &str,
+    range_header: Option<&str>,
+    dl: Option<&crate::download::DownloadManager>,
+) -> Response<Vec<u8>> {
+    if path == "/local" {
+        let id = query
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("id="))
+            .map(dec)
+            .unwrap_or_default();
+        if id.is_empty() {
+            return respond(400, "text/plain", b"missing id".to_vec(), "no-store");
+        }
+        let Some(file_path) = dl.and_then(|m| m.file_path_for(&id)) else {
+            return respond(404, "text/plain", b"task not found".to_vec(), "no-store");
+        };
+        return serve_local_video(&file_path, range_header);
+    }
+
     let target = query
         .split('&')
         .find_map(|kv| kv.strip_prefix("u="))
@@ -260,6 +282,115 @@ pub async fn handle(path: &str, query: &str, origin: &str) -> Response<Vec<u8>> 
         },
         _ => respond(404, "text/plain", b"not found".to_vec(), "no-store"),
     }
+}
+
+/// 离线视频播放（支持 HTTP Range 206 分段拖动，单次最多读 2MB 控内存）。
+fn serve_local_video(path: &std::path::Path, range_header: Option<&str>) -> Response<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return respond(404, "text/plain", b"file missing".to_vec(), "no-store");
+    };
+    let Ok(meta) = file.metadata() else {
+        return respond(500, "text/plain", b"stat failed".to_vec(), "no-store");
+    };
+    let total = meta.len();
+    if total == 0 {
+        return respond(404, "text/plain", b"empty file".to_vec(), "no-store");
+    }
+    let ctype = if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.eq_ignore_ascii_case("ts"))
+        .unwrap_or(false)
+    {
+        "video/mp2t"
+    } else {
+        "video/mp4"
+    };
+
+    const MAX_CHUNK: u64 = 2 * 1024 * 1024;
+
+    if let Some(rh) = range_header {
+        if let Some(spec) = rh.strip_prefix("bytes=") {
+            let first_range = spec.split(',').next().unwrap_or("").trim();
+            let mut parts = first_range.splitn(2, '-');
+            let s_str = parts.next().unwrap_or("").trim();
+            let e_str = parts.next().unwrap_or("").trim();
+
+            let (start, mut end) = if s_str.is_empty() {
+                // bytes=-N（最后 N 字节）
+                let suffix = e_str.parse::<u64>().unwrap_or(MAX_CHUNK).min(total);
+                (total.saturating_sub(suffix), total - 1)
+            } else {
+                let s = s_str.parse::<u64>().unwrap_or(0);
+                if s >= total {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header("Content-Range", format!("bytes */{total}"))
+                        .header("Access-Control-Allow-Origin", "*")
+                        .body(Vec::new())
+                        .unwrap_or_else(|_| Response::new(Vec::new()));
+                }
+                let e = if e_str.is_empty() {
+                    (s + MAX_CHUNK - 1).min(total - 1)
+                } else {
+                    e_str.parse::<u64>().unwrap_or(total - 1).min(total - 1)
+                };
+                (s, e)
+            };
+
+            if end < start {
+                end = start;
+            }
+            if end - start + 1 > MAX_CHUNK {
+                end = start + MAX_CHUNK - 1;
+            }
+            let len = (end - start + 1) as usize;
+            let mut buf = vec![0u8; len];
+            if file.seek(SeekFrom::Start(start)).is_err() || file.read_exact(&mut buf).is_err() {
+                return respond(500, "text/plain", b"read failed".to_vec(), "no-store");
+            }
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header("Content-Type", ctype)
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                .header("Content-Length", len.to_string())
+                .header("Access-Control-Allow-Origin", "*")
+                .header("Cache-Control", "no-store")
+                .body(buf)
+                .unwrap_or_else(|_| Response::new(Vec::new()));
+        }
+    }
+
+    // 无 Range 请求：返回前段或全文件并声明 Accept-Ranges
+    let read_len = total.min(MAX_CHUNK) as usize;
+    let mut buf = vec![0u8; read_len];
+    if file.read_exact(&mut buf).is_err() {
+        return respond(500, "text/plain", b"read failed".to_vec(), "no-store");
+    }
+    if (read_len as u64) < total {
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header("Content-Type", ctype)
+            .header("Accept-Ranges", "bytes")
+            .header("Content-Range", format!("bytes 0-{}/{total}", read_len - 1))
+            .header("Content-Length", read_len.to_string())
+            .header("Access-Control-Allow-Origin", "*")
+            .header("Cache-Control", "no-store")
+            .body(buf)
+            .unwrap_or_else(|_| Response::new(Vec::new()));
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", ctype)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", total.to_string())
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Cache-Control", "no-store")
+        .body(buf)
+        .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
 #[cfg(test)]

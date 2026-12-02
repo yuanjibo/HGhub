@@ -1,25 +1,27 @@
 import { useEffect, useState } from "react";
-import { api, APP_VERSION, fmt, fmtTime, platform } from "../api";
+import { api, APP_VERSION, fmt, fmtBytes, fmtTime, platform } from "../api";
 import type { Detail } from "../types";
 import { useStore } from "../store";
+import { useDownloads } from "../downloads";
 import { Avatar, Empty, Img } from "../components/ui";
-import { IChevR, IClock, ILogout, ISettings, IStar, IUser } from "../icons";
+import { IChevR, IClock, IDownload, ILogout, ISettings, IStar, IUser } from "../icons";
 
-/* 我的：结构固定（资料卡 + 我的收藏 / 观看历史）。
-   收藏与观看记录都存在本地，所以未登录也照常展示；未登录时资料卡本身就是登录入口。 */
-export default function Profile({ wide }: { wide: boolean }) {
+/* 我的：结构固定（资料卡 + 我的收藏 / 观看历史 / 我的下载）。
+   收藏、观看记录与下载都存在本地，所以未登录也照常展示；未登录时资料卡本身就是登录入口。 */
+export default function Profile({ wide: _wide }: { wide: boolean }) {
   const { user, setLoginOpen, logout, history, favs, clearHistory, push } = useStore();
-  const [tab, setTab] = useState<"fav" | "history">("fav");
+  const { tasks: dlTasks, activeCount, doneCount } = useDownloads();
+  const [tab, setTab] = useState<"fav" | "history" | "downloads">("fav");
   const [cards, setCards] = useState<Detail[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const ids = tab === "fav" ? favs : history.map((h) => h.id);
+  const ids = tab === "fav" ? favs : tab === "history" ? history.map((h) => h.id) : [];
   /** 观看记录里这条的进度（收藏页没有） */
   const progressOf = (id: number) => (tab === "history" ? history.find((h) => h.id === id) : undefined);
 
   useEffect(() => {
     let alive = true;
-    if (!ids.length) { setCards([]); return; }
+    if (tab === "downloads" || !ids.length) { setCards([]); setLoading(false); return; }
     setLoading(true);
     Promise.allSettled(ids.slice(0, 12).map((id) => api.video(id)))
       .then((rs) => {
@@ -28,15 +30,25 @@ export default function Profile({ wide }: { wide: boolean }) {
       })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [ids.join(",")]);
+  }, [tab, ids.join(",")]);
 
   return (
     <div className="absolute inset-0 bg-bg flex flex-col">
-      <div className="shrink-0 px-4 pb-2 flex items-center" style={{ paddingTop: "calc(var(--sat, 0px) + 14px)" }}>
+      <div className="shrink-0 px-4 pb-2 flex items-center gap-2" style={{ paddingTop: "calc(var(--sat, 0px) + 14px)" }}>
         <div className="text-[24px] font-bold text-on leading-none">我的</div>
+        <button onClick={() => push({ kind: "downloads" })} aria-label="下载管理"
+          className="ml-auto relative h-9 px-3 rounded-full bg-s3 flex items-center gap-1.5 text-[12px] font-semibold text-on/85 pressable">
+          <IDownload size={16} strokeWidth={1.9} />
+          <span>下载</span>
+          {activeCount > 0 && (
+            <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-primary text-on-primary text-[9.5px] font-bold flex items-center justify-center leading-none">
+              {activeCount}
+            </span>
+          )}
+        </button>
         {platform === "android" && (
           <button onClick={() => push({ kind: "settings" })} aria-label="设置"
-            className="ml-auto w-9 h-9 rounded-full bg-s3 flex items-center justify-center text-mut pressable">
+            className="w-9 h-9 rounded-full bg-s3 flex items-center justify-center text-mut pressable">
             <ISettings size={17} strokeWidth={1.7} />
           </button>
         )}
@@ -81,7 +93,11 @@ export default function Profile({ wide }: { wide: boolean }) {
 
         {/* 我的内容 */}
         <div className="flex bg-s3 rounded-(--r-ctl) p-1 mt-4">
-          {([["fav", "我的收藏"], ["history", "观看历史"]] as const).map(([k, l]) => (
+          {([
+            ["fav", "我的收藏"],
+            ["history", "观看历史"],
+            ["downloads", `我的下载${dlTasks.length ? ` (${dlTasks.length})` : ""}`],
+          ] as const).map(([k, l]) => (
             <button key={k} onClick={() => setTab(k)}
               className={`flex-1 h-8 rounded-(--r-ctl) text-[12px] font-semibold pressable ${tab === k ? "tonal text-on-sec" : "text-mut"}`}
               style={tab === k ? { background: "var(--p-sec)", color: "var(--p-primary)" } : undefined}>{l}</button>
@@ -89,7 +105,40 @@ export default function Profile({ wide }: { wide: boolean }) {
         </div>
 
         <div className="mt-3">
-          {loading ? (
+          {tab === "downloads" ? (
+            dlTasks.length ? (
+              <div className="flex flex-col gap-2">
+                <button onClick={() => push({ kind: "downloads" })}
+                  className="w-full rounded-(--r-md) bg-s2 px-3.5 py-2.5 flex items-center gap-2.5 text-left pressable">
+                  <span className="w-8 h-8 rounded-full bg-s3 flex items-center justify-center text-primary"><IDownload size={16} /></span>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[12.5px] font-semibold text-on">打开完整下载管理</div>
+                    <div className="text-[10.5px] text-mut">进行中 {activeCount} · 已完成 {doneCount} · 支持离线播放与断点续传</div>
+                  </div>
+                  <IChevR size={15} className="text-mut" />
+                </button>
+                <div className="grid grid-cols-3 gap-2">
+                  {dlTasks.slice(0, 12).map((t) => (
+                    <button key={t.id} onClick={() => push({ kind: "downloads" })}
+                      className="relative rounded-(--r-sm) overflow-hidden bg-s1 elev-1 pressable" style={{ paddingTop: "133%" }}>
+                      <Img src={t.cover} />
+                      <div className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full bg-black/70 text-[9.5px] text-white/95 leading-none">
+                        {t.status === "done" ? `${t.ep_title} · ${fmtBytes(t.total_bytes || t.downloaded_bytes)}` : `${t.ep_title} · ${Math.round(t.progress)}%`}
+                      </div>
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent p-1.5">
+                        <div className="text-[10.5px] text-white clamp-2 leading-tight">{t.title}</div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <Empty icon={<IDownload size={24} />}
+                title="还没有下载视频"
+                sub="看剧时点右侧「下载」，或在选集面板「批量下载」即可保存到本地 MP4"
+                action="打开下载管理" onAction={() => push({ kind: "downloads" })} />
+            )
+          ) : loading ? (
             <div className="flex justify-center py-8"><div className="w-7 h-7 spinner" /></div>
           ) : cards.length ? (
             <div className="grid grid-cols-3 gap-2">

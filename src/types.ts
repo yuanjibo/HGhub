@@ -133,3 +133,57 @@ export type User = {
     like_video_episodes: { video_id: number; ep: number }[];
   };
 };
+
+export type DownloadStatus = "queued" | "downloading" | "muxing" | "paused" | "done" | "error";
+
+export type DownloadTask = {
+  id: string;
+  kind: "video" | "post" | string;
+  video_id: number;
+  ep: number;
+  title: string;
+  ep_title: string;
+  cover: string;
+  source_url: string;
+  status: DownloadStatus;
+  progress: number;
+  done_segs: number;
+  total_segs: number;
+  downloaded_bytes: number;
+  total_bytes: number;
+  speed_bps: number;
+  file_path: string;
+  exported_path: string;
+  exported_uri: string;
+  error: string;
+  created_at: number;
+  updated_at: number;
+};
+
+export type DownloadConfig = {
+  save_dir: string;
+  max_concurrent: number;
+};
+
+export type EnqueueItem = {
+  kind?: "video" | "post";
+  video_id: number;
+  ep?: number;
+  title: string;
+  ep_title?: string;
+  cover?: string;
+  source_url?: string;
+};
+
+export type HGAndroidBridge = {
+  isAvailable: () => boolean;
+  exportVideo: (srcPath: string, displayName: string) => string;
+  openVideo: (uriStr: string) => string;
+  shareVideo: (uriStr: string) => string;
+};
+
+declare global {
+  interface Window {
+    HGAndroid?: HGAndroidBridge;
+  }
+}

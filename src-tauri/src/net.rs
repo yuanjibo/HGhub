@@ -117,6 +117,8 @@ fn build_client() -> reqwest::Client {
 }
 
 static CLIENT: Lazy<RwLock<Arc<reqwest::Client>>> = Lazy::new(|| RwLock::new(Arc::new(build_client())));
+static DL_CLIENT: Lazy<RwLock<Arc<reqwest::Client>>> =
+    Lazy::new(|| RwLock::new(Arc::new(build_download_client())));
 
 /// 当前 HTTP 客户端（克隆只是 Arc 计数）。
 pub fn client() -> Arc<reqwest::Client> {
@@ -126,11 +128,23 @@ pub fn client() -> Arc<reqwest::Client> {
         .unwrap_or_else(|_| Arc::new(build_client()))
 }
 
+/// 当前长连接下载客户端（复用连接池，无 20s 总超时）。
+pub fn download_client() -> Arc<reqwest::Client> {
+    DL_CLIENT
+        .read()
+        .map(|c| c.clone())
+        .unwrap_or_else(|_| Arc::new(build_download_client()))
+}
+
 /// 重新读取系统代理。代理软件开关过之后调用；在途请求仍用旧客户端跑完，不影响。
 pub fn refresh_client() {
     let fresh = Arc::new(build_client());
     if let Ok(mut cur) = CLIENT.write() {
         *cur = fresh;
+    }
+    let fresh_dl = Arc::new(build_download_client());
+    if let Ok(mut cur) = DL_CLIENT.write() {
+        *cur = fresh_dl;
     }
 }
 
@@ -357,6 +371,64 @@ pub async fn fetch_bytes(url: &str) -> Result<(Option<String>, Vec<u8>), String>
         }
     })
     .await
+}
+
+/// 按**当前**系统代理设置新建一个适合长连接下载的客户端（无 20 秒总超时，仅 45 秒读超时）。
+fn build_download_client() -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .user_agent(UA)
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
+        .gzip(true)
+        .brotli(true)
+        .pool_idle_timeout(Duration::from_secs(60));
+    if let Some(p) = proxy_override() {
+        match reqwest::Proxy::all(&p) {
+            Ok(proxy) => builder = builder.proxy(proxy),
+            Err(e) => eprintln!("[net] 忽略无效的 HGHUB_PROXY={p}: {e}"),
+        }
+    }
+    builder.build().expect("build download http client")
+}
+
+/// 下载分片/大文件专用拉取（复用连接池 + 允许更长读超时 + 自动重试 3 次）。
+pub async fn fetch_bytes_long(url: &str) -> Result<(Option<String>, Vec<u8>), String> {
+    let url = url.to_string();
+    let referer = format!("{}/", base());
+    let mut last = String::from("network error");
+    for attempt in 0..3 {
+        let client = download_client();
+        let res = async {
+            let resp = client
+                .get(&url)
+                .header("Referer", &referer)
+                .send()
+                .await
+                .map_err(|e| err_text(&e))?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            let ctype = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let bytes = resp.bytes().await.map_err(|e| err_text(&e))?.to_vec();
+            Ok((ctype, bytes))
+        }
+        .await;
+        match res {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                last = e;
+                heal_client(&last);
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
+                }
+            }
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]

@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api, cover, fmt, platform } from "../api";
 import type { Post } from "../types";
 import { useStore } from "../store";
+import { useDownloads } from "../downloads";
 import { Empty, Img } from "../components/ui";
 import Player from "../components/Player";
-import { IBack, IFireF, IPlayF } from "../icons";
+import { IBack, ICheck, IDownload, IFireF, IPlayF } from "../icons";
 import { sanitizeHtml } from "../html";
 
 /* ================= 吃瓜列表 ================= */
@@ -87,10 +88,13 @@ const isHtml = (s: string) => /<(p|div|br|img|h[1-6]|ul|ol|li|blockquote|span|st
 
 /* ================= 吃瓜详情（网页式浏览） ================= */
 export function PostDetail({ id, onBack }: { id: number; onBack: () => void }) {
-  const { toast } = useStore();
+  const { toast, push } = useStore();
+  const { taskFor, enqueueOne, resume } = useDownloads();
   const [post, setPost] = useState<(Post & { content?: string; video_url?: string }) | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [play, setPlay] = useState(false);
+
+  const dl = taskFor("post", id, 1);
 
   useEffect(() => {
     let alive = true;
@@ -100,11 +104,39 @@ export function PostDetail({ id, onBack }: { id: number; onBack: () => void }) {
     return () => { alive = false; };
   }, [id]);
 
+  const onDlPost = () => {
+    if (!post?.video_url) return;
+    if (dl && (dl.status === "done" || dl.status === "downloading" || dl.status === "queued" || dl.status === "muxing")) {
+      push({ kind: "downloads" });
+      return;
+    }
+    if (dl && (dl.status === "paused" || dl.status === "error")) {
+      void resume(dl.id);
+      return;
+    }
+    void enqueueOne({
+      kind: "post",
+      video_id: id,
+      ep: 1,
+      title: post.title || `帖子 ${id}`,
+      ep_title: "视频",
+      cover: post.cover,
+      source_url: post.video_url,
+    });
+  };
+
   return (
     <div className="absolute inset-0 bg-bg flex flex-col">
       <div className="shrink-0 flex items-center gap-2 px-2 bg-s1" style={{ paddingTop: platform === "android" ? "var(--sat, 0px)" : 0, height: platform === "android" ? "calc(44px + var(--sat, 0px))" : 44 }}>
         <button onClick={onBack} className="w-9 h-9 rounded-full flex items-center justify-center text-on hover:bg-s3 pressable"><IBack size={19} /></button>
         <span className="text-[13.5px] font-semibold text-on">吃瓜详情</span>
+        {post?.video_url && (
+          <button onClick={onDlPost}
+            className="ml-auto h-8 px-3 rounded-full bg-s3 text-[11.5px] font-semibold text-on/90 flex items-center gap-1.5 pressable">
+            {dl?.status === "done" ? <ICheck size={14} className="text-mint" /> : <IDownload size={14} className="text-primary" />}
+            {!dl ? "下载视频" : dl.status === "done" ? "已下载" : dl.status === "downloading" ? `${Math.round(dl.progress)}%` : "下载管理"}
+          </button>
+        )}
       </div>
 
       <div className="flex-1 scroll-y pb-8">

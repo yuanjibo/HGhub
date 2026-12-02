@@ -2,46 +2,132 @@ import { useEffect, useRef, useState } from "react";
 import { api, fmt } from "../api";
 import type { Comment, CommentPage, Episode } from "../types";
 import { useStore } from "../store";
+import { useDownloads } from "../downloads";
 import { Avatar, Empty } from "./ui";
-import { IClose, IHeart, ISendF } from "../icons";
+import { ICheck, IClose, IDownload, IHeart, ISendF } from "../icons";
 
-/* ================= 选集 ================= */
-export function EpisodesPanel({ videoId, episodes, current, onPick, onClose, bare = false }: {
-  videoId: number; episodes: Episode[]; current: number; onPick: (ep: number) => void; onClose: () => void;
+/* ================= 选集（含批量下载模式） ================= */
+export function EpisodesPanel({ videoId, videoTitle = "", videoCover = "", episodes, current, onPick, onClose, bare = false }: {
+  videoId: number; videoTitle?: string; videoCover?: string; episodes: Episode[]; current: number;
+  onPick: (ep: number) => void; onClose: () => void;
   /** 嵌在双栏抽屉里时，隐藏自带的标题栏与底注 */
   bare?: boolean;
 }) {
+  const { push } = useStore();
+  const { taskFor, enqueueBatch } = useDownloads();
   const [asc, setAsc] = useState(true);
+  const [batchMode, setBatchMode] = useState(false);
+  const [picked, setPicked] = useState<number[]>([]);
   const list = asc ? episodes : [...episodes].reverse();
+
+  useEffect(() => {
+    setBatchMode(false);
+    setPicked([]);
+  }, [videoId]);
+
+  const togglePick = (ep: number) => {
+    setPicked((prev) => (prev.includes(ep) ? prev.filter((x) => x !== ep) : [...prev, ep]));
+  };
+
+  const selectAll = () => setPicked(episodes.map((e) => e.ep_num));
+  const selectUndownloaded = () => {
+    setPicked(episodes.filter((e) => taskFor("video", videoId, e.ep_num)?.status !== "done").map((e) => e.ep_num));
+  };
+
+  const startBatch = async () => {
+    if (!picked.length) return;
+    const epMap = new Map(episodes.map((e) => [e.ep_num, e]));
+    const sorted = [...picked].sort((a, b) => a - b);
+    await enqueueBatch(sorted.map((ep) => ({
+      kind: "video",
+      video_id: videoId,
+      ep,
+      title: videoTitle || `视频 ${videoId}`,
+      ep_title: epMap.get(ep)?.title || `第 ${ep} 集`,
+      cover: videoCover,
+    })));
+    setBatchMode(false);
+    setPicked([]);
+  };
+
   return (
     <div className="flex flex-col h-full">
       {bare ? (
         <div className="shrink-0 flex items-center gap-2 px-4 pb-2">
           <span className="text-[10.5px] text-mut">共 {episodes.length} 集</span>
-          <button onClick={() => setAsc((v) => !v)} className="ml-auto text-[11px] text-primary pressable">{asc ? "倒序" : "正序"}</button>
+          <button onClick={() => { setBatchMode((v) => !v); setPicked([]); }}
+            className={`ml-auto inline-flex items-center gap-1 text-[11px] font-semibold pressable ${batchMode ? "text-amber" : "text-primary"}`}>
+            <IDownload size={12} />{batchMode ? "退出批量" : "批量下载"}
+          </button>
+          <button onClick={() => setAsc((v) => !v)} className="text-[11px] text-mut pressable">{asc ? "倒序" : "正序"}</button>
         </div>
       ) : (
         <div className="shrink-0 flex items-center gap-2 px-4 h-12">
-          <span className="text-[13.5px] font-bold text-on">选集</span>
+          <span className="text-[13.5px] font-bold text-on">{batchMode ? "批量下载" : "选集"}</span>
           <span className="text-[10.5px] text-mut">共 {episodes.length} 集</span>
-          <button onClick={() => setAsc((v) => !v)} className="ml-auto text-[11px] text-primary pressable">{asc ? "倒序" : "正序"}</button>
+          <button onClick={() => { setBatchMode((v) => !v); setPicked([]); }}
+            className={`ml-auto inline-flex items-center gap-1 h-7 px-2.5 rounded-full text-[11px] font-semibold pressable ${batchMode ? "bg-primary text-on-primary" : "bg-s3 text-primary"}`}>
+            <IDownload size={12} />{batchMode ? "完成" : "批量下载"}
+          </button>
+          <button onClick={() => setAsc((v) => !v)} className="text-[11px] text-mut pressable">{asc ? "倒序" : "正序"}</button>
           <button onClick={onClose} aria-label="关闭" className="w-7 h-7 rounded-full bg-s3 flex items-center justify-center text-mut pressable">
             <IClose size={13} />
           </button>
         </div>
       )}
+
+      {batchMode && (
+        <div className="shrink-0 flex items-center gap-2 px-4 pb-2.5 text-[11px]">
+          <button onClick={selectAll} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-on/85 pressable">全选</button>
+          <button onClick={selectUndownloaded} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-on/85 pressable">选未下载</button>
+          <button onClick={() => setPicked([])} className="h-7 px-2.5 rounded-(--r-sm) bg-s3 text-mut pressable">清空</button>
+          <button onClick={() => { onClose(); push({ kind: "downloads" }); }} className="ml-auto text-primary pressable">下载管理</button>
+        </div>
+      )}
+
       <div className="flex-1 scroll-y px-4 pb-4">
         <div className="grid grid-cols-4 gap-2">
-          {list.map((e) => (
-            <button key={e.ep_num} onClick={() => onPick(e.ep_num)}
-              className={`h-10 rounded-(--r-sm) text-[12px] font-semibold pressable ${e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80"}`}>
-              {e.ep_num}
-            </button>
-          ))}
+          {list.map((e) => {
+            const dl = taskFor("video", videoId, e.ep_num);
+            const isDone = dl?.status === "done";
+            const isBusy = dl?.status === "downloading" || dl?.status === "queued" || dl?.status === "muxing";
+            const selected = batchMode && picked.includes(e.ep_num);
+            return (
+              <button key={e.ep_num} onClick={() => (batchMode ? togglePick(e.ep_num) : onPick(e.ep_num))}
+                className={`relative h-10 rounded-(--r-sm) text-[12px] font-semibold pressable ${
+                  batchMode
+                    ? (selected ? "bg-primary text-on-primary" : "bg-s3 text-on/80")
+                    : (e.ep_num === current ? "bg-primary text-on-primary" : "bg-s3 text-on/80")
+                }`}>
+                <span>{e.ep_num}</span>
+                {isDone && (
+                  <span className="absolute top-1 right-1 text-mint" title="已下载">
+                    <ICheck size={10} strokeWidth={3} />
+                  </span>
+                )}
+                {isBusy && !isDone && (
+                  <span className="absolute bottom-0.5 inset-x-1 text-[8.5px] leading-none opacity-80 tabular-nums">
+                    {dl.status === "queued" ? "排队" : `${Math.round(dl.progress)}%`}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
         {!episodes.length && <div className="text-center text-[11.5px] text-dim py-8">暂无剧集</div>}
       </div>
-      {!bare && <div className="shrink-0 px-4 py-2.5 text-[10.5px] text-dim bg-s2/60">剧集 ID {videoId} · 点选即切换播放</div>}
+
+      {batchMode ? (
+        <div className="shrink-0 px-4 py-2.5 bg-s2/90 flex items-center gap-2 border-t border-s3">
+          <span className="text-[11.5px] text-mut">已选 <b className="text-on">{picked.length}</b> 集</span>
+          <button disabled={!picked.length} onClick={() => void startBatch()}
+            className="ml-auto h-8 px-4 rounded-full bg-primary text-on-primary text-[12px] font-semibold pressable disabled:opacity-45">
+            下载已选 ({picked.length})
+          </button>
+        </div>
+      ) : (
+        !bare && <div className="shrink-0 px-4 py-2.5 text-[10.5px] text-dim bg-s2/60">剧集 ID {videoId} · 点选切换播放 · 右上角可批量下载</div>
+      )}
     </div>
   );
 }

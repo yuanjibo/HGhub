@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { AppProvider } from "./store";
+import { DownloadProvider } from "./downloads";
 import { invoke } from "@tauri-apps/api/core";
 import "./index.css";
 
@@ -19,7 +20,9 @@ window.addEventListener("unhandledrejection", (e) => {
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <AppProvider>
-      <App />
+      <DownloadProvider>
+        <App />
+      </DownloadProvider>
     </AppProvider>
   </React.StrictMode>,
 );

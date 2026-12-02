@@ -47,6 +47,10 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: 运行 Rust 单元测试（ts2mp4）
+        working-directory: src-tauri
+        run: cargo test --lib ts2mp4
+
       - name: 构建（NSIS 安装包）
         run: pnpm tauri build --bundles nsis
 
@@ -126,12 +130,15 @@ jobs:
       - run: pnpm install --frozen-lockfile
 
       - name: 生成 Android 工程
-        run: pnpm tauri android init --ci
+        run: |
+          pnpm tauri android init --ci
+          node scripts/sync-android-icons.mjs
+          node scripts/patch-android-export.mjs
 
       - name: 编译 APK（按 ABI 分包）
-        run: pnpm tauri android build --apk --split-per-abi --target aarch64 armv7 x86_64
+        run: pnpm tauri android build --apk --split-per-abi --target aarch64 x86_64
 
-      - name: 签名 APK
+      - name: 收集并签名 APK
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -140,27 +147,34 @@ jobs:
           VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          if [ -z "${KEYSTORE_BASE64:-}" ]; then
-            echo "::error::缺少 ANDROID_KEY_BASE64 secret，无法签名"; exit 1
-          fi
-          KS="$RUNNER_TEMP/release.keystore"
-          echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
           BT="$(ls "$ANDROID_SDK_ROOT/build-tools" | sort -V | tail -1)"
           APKSIGNER="$ANDROID_SDK_ROOT/build-tools/$BT/apksigner"
           mkdir -p artifacts
           found=0
-          for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
-            abi="$(basename "$(dirname "$(dirname "$f")")")"
-            out="artifacts/HGhub_${VERSION}_${abi}.apk"
-            "$APKSIGNER" sign \
-              --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
-              --ks-pass "pass:$STORE_PASSWORD" --key-pass "pass:$KEY_PASSWORD" \
-              --v4-signing-enabled false \
-              --out "$out" "$f"
-            "$APKSIGNER" verify --print-certs "$out" | head -3
-            found=$((found+1))
-          done
-          rm -f "$KS"
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            KS="$RUNNER_TEMP/release.keystore"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$KS"
+            for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
+              abi="$(basename "$(dirname "$(dirname "$f")")")"
+              out="artifacts/HGhub_${VERSION}_${abi}.apk"
+              "$APKSIGNER" sign \
+                --ks "$KS" --ks-key-alias "$KEY_ALIAS" \
+                --ks-pass "pass:$STORE_PASSWORD" --key-pass "pass:$KEY_PASSWORD" \
+                --v4-signing-enabled false \
+                --out "$out" "$f"
+              "$APKSIGNER" verify --print-certs "$out" | head -3
+              found=$((found+1))
+            done
+            rm -f "$KS"
+          else
+            echo "::notice::未配置 ANDROID_KEY_BASE64 secret，输出未签名 release APK 供本机签名"
+            for f in $(find src-tauri/gen/android/app/build/outputs/apk -name '*-release*.apk'); do
+              abi="$(basename "$(dirname "$(dirname "$f")")")"
+              out="artifacts/HGhub_${VERSION}_${abi}_unsigned.apk"
+              cp "$f" "$out"
+              found=$((found+1))
+            done
+          fi
           if [ "$found" -eq 0 ]; then echo "::error::没有找到 release APK"; exit 1; fi
           ls -lh artifacts
 

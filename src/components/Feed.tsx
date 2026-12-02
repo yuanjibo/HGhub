@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, cover, fmt, fmtTime, mediaUrl, platform } from "../api";
 import type { Detail, Episode, Post, VideoCard } from "../types";
 import { useStore } from "../store";
+import { useDownloads } from "../downloads";
 import { Avatar, Img, Sheet } from "./ui";
 import VideoSurface, { type VideoHandle } from "./VideoSurface";
 import PlayerControls from "./PlayerControls";
@@ -9,7 +10,7 @@ import { ArticlePanel, CommentsPanel, EpisodesPanel } from "./Panels";
 import { sanitizeHtml } from "../html";
 import { setBackHandler } from "../back";
 import {
-  IBack, IBoltF, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IExpand, IFileText, IHeart, IHeartF,
+  IBack, IBoltF, ICheck, IChevR, IChevronDown, IChevronUp, IClose, ICommentF, ICompress, IDownload, IExpand, IFileText, IHeart, IHeartF,
   ILink, IList, ILockF, IPauseF, IPlayF, IStar, IStarF, IVol, IVolMute,
 } from "../icons";
 
@@ -34,7 +35,8 @@ const stripHtml = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, "
 
 export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind = "video", active, bottomInset, onBack, onNearEnd, startEp, startTime }: Props) {
   const store = useStore();
-  const { isLiked, isFav, toggleLikeLocal, toggleFavLocal, toggleFollowLocal, muted, setMuted, volume, setVolume, toast, addHistory, user, setLoginOpen } = store;
+  const { isLiked, isFav, toggleLikeLocal, toggleFavLocal, toggleFollowLocal, muted, setMuted, volume, setVolume, toast, addHistory, user, setLoginOpen, push } = store;
+  const { taskFor, enqueueOne, resume: resumeDownload } = useDownloads();
   const isDesktop = platform !== "android";
 
   const boxRef = useRef<HTMLDivElement>(null);
@@ -173,6 +175,47 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
     navigator.clipboard?.writeText(u).then(() => toast("链接已复制", "ok")).catch(() => {});
   };
 
+  /* 当前集的下载状态与一键下载/查看 */
+  const curDl = curId ? taskFor(kind, curId, curEp) : undefined;
+  const dlLabel = !curDl
+    ? "下载"
+    : curDl.status === "done"
+      ? "已下载"
+      : curDl.status === "downloading"
+        ? `${Math.round(curDl.progress)}%`
+        : curDl.status === "muxing"
+          ? "封装中"
+          : curDl.status === "queued"
+            ? "排队中"
+            : curDl.status === "paused"
+              ? "续传"
+              : "重试";
+
+  const onDownload = () => {
+    if (!curId || !hasVideo) {
+      toast("当前内容暂无可下载的视频", "info");
+      return;
+    }
+    if (curDl && (curDl.status === "done" || curDl.status === "downloading" || curDl.status === "queued" || curDl.status === "muxing")) {
+      push({ kind: "downloads" });
+      return;
+    }
+    if (curDl && (curDl.status === "paused" || curDl.status === "error")) {
+      void resumeDownload(curDl.id);
+      return;
+    }
+    const epObj = episodes.find((e) => e.ep_num === curEp);
+    void enqueueOne({
+      kind,
+      video_id: curId,
+      ep: curEp,
+      title: meta.title || `视频 ${curId}`,
+      ep_title: kind === "post" ? "视频" : (epObj?.title || `第 ${curEp} 集`),
+      cover: meta.cover,
+      source_url: kind === "post" ? (post?.video_url || "") : playUrl,
+    });
+  };
+
   /* 倍速：长按 / 锁定 → 2.0x，否则用基准倍速 */
   const effRate = holdSpeed || speedLock ? 2 : rate;
   /* 进度条显示百分比（拖动时用拖动值） */
@@ -291,6 +334,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
         case "s": case "S": onFav(); break;
         case "c": case "C": setPanel("comments"); break;
         case "e": case "E": setPanel("episodes"); break;
+        case "d": case "D": onDownload(); break;
         default: break;
       }
     };
@@ -578,11 +622,11 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                 )
               ) : null}
 
-              {/* 右侧操作栏（移动端）：收藏 / 评论 / 全屏 / 分享
+              {/* 右侧操作栏（移动端）：收藏 / 评论 / 下载 / 全屏 / 分享
                   颜色写死不跟主题走：浅色主题下这些字必须仍是白色 */}
               {!fs && !isDesktop && (
-                <div className="absolute right-3 z-20 flex flex-col items-center gap-[16px]"
-                  style={{ bottom: `calc(var(--sab, 0px) + ${bottomInset + 92}px)` }}>
+                <div className="absolute right-3 z-20 flex flex-col items-center gap-[14px]"
+                  style={{ bottom: `calc(var(--sab, 0px) + ${bottomInset + 86}px)` }}>
                   <button onClick={onFav} className="flex flex-col items-center gap-1 pressable" aria-pressed={isFav(curId)} aria-label="收藏">
                     {isFav(curId) ? <IStarF size={27} className="hg-gold" /> : <IStar size={27} className="hg-ink hg-ov-shadow" />}
                     <span className="text-[10.5px] hg-ink-2 hg-ov-shadow">收藏</span>
@@ -591,6 +635,14 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                     <ICommentF size={26} className="hg-ink hg-ov-shadow" />
                     <span className="text-[10.5px] hg-ink-2 hg-ov-shadow">评论</span>
                   </button>
+                  {hasVideo && (
+                    <button onClick={onDownload} className="flex flex-col items-center gap-1 pressable" aria-label="下载">
+                      {curDl?.status === "done"
+                        ? <ICheck size={26} className="text-mint hg-ov-shadow" strokeWidth={2.5} />
+                        : <IDownload size={26} className={`${curDl && (curDl.status === "downloading" || curDl.status === "muxing") ? "text-primary" : "hg-ink"} hg-ov-shadow`} />}
+                      <span className="text-[10.5px] hg-ink-2 hg-ov-shadow tabular-nums">{dlLabel}</span>
+                    </button>
+                  )}
                   <button onClick={() => setFs(true)} className="flex flex-col items-center gap-1 pressable" aria-label="全屏">
                     <IExpand size={26} className="hg-ink hg-ov-shadow" />
                     <span className="text-[10.5px] hg-ink-2 hg-ov-shadow">全屏</span>
@@ -639,6 +691,15 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
                       <span className="text-[10.5px] text-white/90">选集</span>
                     </button>
                   </>
+                )}
+
+                {hasVideo && (
+                  <button onClick={onDownload} title="下载当前集 (D)" className="flex flex-col items-center gap-1 pressable">
+                    {curDl?.status === "done"
+                      ? <ICheck size={26} className="text-mint tsh" strokeWidth={2.5} />
+                      : <IDownload size={26} className={`${curDl && (curDl.status === "downloading" || curDl.status === "muxing") ? "text-primary" : "text-white"} tsh`} />}
+                    <span className="text-[10.5px] text-white/90 tabular-nums">{dlLabel}</span>
+                  </button>
                 )}
 
                 <button onClick={shareLink} className="flex flex-col items-center gap-1 pressable">
@@ -834,7 +895,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
         <div className={`desktop-dock-panel ${panel ? "is-open" : ""}`}>
           <div className="desktop-dock-inner">
             {panel === "episodes" ? (
-              <EpisodesPanel videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
+              <EpisodesPanel videoId={curId} videoTitle={meta.title} videoCover={meta.cover} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
             ) : panel === "comments" ? (
               <CommentsPanel videoId={curId} ep={curEp} total={meta.comment} kind={kind} onClose={() => setPanel(null)} />
             ) : null}
@@ -875,7 +936,7 @@ export default function Feed({ videoIds, startIndex = 0, title = "", mode, kind 
 
               <div className="flex-1 min-h-0">
                 {panel === "episodes" ? (
-                  <EpisodesPanel bare videoId={curId} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
+                  <EpisodesPanel bare videoId={curId} videoTitle={meta.title} videoCover={meta.cover} episodes={episodes} current={curEp} onPick={pickEp} onClose={() => setPanel(null)} />
                 ) : (
                   <div className="h-full scroll-y px-4 pb-5">
                     {/* 封面 / 标题 / 评分 / 数据 */}

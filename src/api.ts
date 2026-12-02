@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  CommentPage, Detail, Paged, PlayInfo, Post, RankItem, User, VideoCard,
+  CommentPage, Detail, DownloadConfig, DownloadTask, EnqueueItem, Paged, PlayInfo, Post, RankItem, User, VideoCard,
 } from "./types";
 
 /* ── 运行环境 ───────────────────────────────────────────── */
@@ -94,6 +94,22 @@ export const api = {
   /* 更新检查：对比 GitHub Release 的 tag */
   checkUpdate: () => call<UpdateInfo>("check_update"),
   openUrl: (url: string) => call<void>("open_url", { url }),
+
+  /* 视频下载队列与离线管理 */
+  dlList: () => call<DownloadTask[]>("dl_list"),
+  dlConfig: () => call<DownloadConfig>("dl_config"),
+  dlSetConfig: (saveDir?: string | null, maxConcurrent?: number | null) =>
+    call<DownloadConfig>("dl_set_config", { saveDir: saveDir ?? null, maxConcurrent: maxConcurrent ?? null }),
+  dlEnqueue: (items: EnqueueItem[]) => call<DownloadTask[]>("dl_enqueue", { items }),
+  dlPause: (id: string) => call<void>("dl_pause", { id }),
+  dlResume: (id: string) => call<void>("dl_resume", { id }),
+  dlPauseAll: () => call<void>("dl_pause_all"),
+  dlResumeAll: () => call<void>("dl_resume_all"),
+  dlRemove: (id: string, deleteFile: boolean) => call<void>("dl_remove", { id, deleteFile }),
+  dlClearDone: (deleteFiles: boolean) => call<void>("dl_clear_done", { deleteFiles }),
+  dlMarkExported: (id: string, exportedPath: string, exportedUri: string) =>
+    call<void>("dl_mark_exported", { id, exportedPath, exportedUri }),
+  dlOpenFolder: (path?: string | null) => call<void>("dl_open_folder", { path: path ?? null }),
 };
 
 /* ── 更新检查 ───────────────────────────────────────────── */
@@ -198,4 +214,24 @@ export function directMedia(url: string): string {
 /** 按扩展名选择代理方式：m3u8 → 播放列表改写；其它 → 原样透传 */
 export function mediaUrl(url: string): string {
   return /\.m3u8(\?|$)/i.test(url) ? playlist(url) : directMedia(url);
+}
+
+/** 已下载的本地离线视频地址（支持 Range 拖动） */
+export function localVideoUrl(taskId: string): string {
+  return `${LOCAL}/local?id=${encodeURIComponent(taskId)}`;
+}
+
+export function fmtBytes(bytes?: number): string {
+  const b = Number(bytes) || 0;
+  if (b <= 0) return "0 B";
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  if (b < 1024 * 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function fmtSpeed(bps?: number): string {
+  const b = Number(bps) || 0;
+  if (b <= 0) return "";
+  return `${fmtBytes(b)}/s`;
 }

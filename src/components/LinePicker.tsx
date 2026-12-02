@@ -41,9 +41,13 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
   const [probes, setProbes] = useState<ProbeMap>({});
   const [probing, setProbing] = useState("");
   const [switching, setSwitching] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
 
   const readState = () => {
-    api.lineState().then(setState).catch((e) => toast((e as Error).message || "读取线路失败", "info"));
+    api.lineState().then((s) => {
+      setState(s);
+      setCustomUrl(s.base || "");
+    }).catch((e) => toast((e as Error).message || "读取线路失败", "info"));
   };
 
   const readMirrors = async () => {
@@ -162,6 +166,24 @@ export default function LinePicker({ open, onClose }: { open: boolean; onClose: 
             </button>
           </div>
         )}
+
+        <div className="flex items-center gap-2 px-1 mt-4 mb-1.5">
+          <span className="text-[10.5px] font-semibold text-dim tracking-wide">自定义线路</span>
+          <span className="text-[10px] text-dim">支持本地适配器或自建中继</span>
+        </div>
+        <form className="rounded-(--r-md) bg-s2 p-2.5 flex items-center gap-2"
+          onSubmit={(e) => { e.preventDefault(); if (customUrl.trim()) void pick(customUrl.trim()); }}>
+          <input
+            value={customUrl}
+            onChange={(e) => setCustomUrl(e.target.value)}
+            placeholder="http://127.0.0.1:18899 或 https://..."
+            className="flex-1 min-w-0 h-8 rounded-(--r-sm) bg-s3 px-2.5 text-[11.5px] text-on placeholder-dim outline-none"
+          />
+          <button type="submit" disabled={busyAll || !customUrl.trim() || customUrl.trim() === state?.base}
+            className="shrink-0 h-8 px-3 rounded-(--r-sm) bg-primary text-on-primary text-[11px] font-semibold pressable disabled:opacity-50">
+            应用
+          </button>
+        </form>
 
         <div className="text-[10px] text-dim leading-relaxed px-1 mt-4">
           切换后立即生效，请求链路与数据模型不变。不做自动检测 / 自动切换，只有点「检测」时才探测一次。
